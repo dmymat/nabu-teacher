@@ -27,7 +27,7 @@ static const char DEFAULTS[] = R"({
 "llm_chain":"gemini:gemini-flash-latest, groq:openai/gpt-oss-120b, mistral:mistral-small-latest, openrouter:openrouter/free, groq:openai/gpt-oss-20b, local:default",
 "tts_chain":"azure:uk-UA-OstapNeural, gemini:gemini-3.8-flash-tts/Charon, gcloud:uk-UA-Wavenet-A, eleven:pNInz6obpgDQGcFmaJgB, gtranslate",
 "search_chain":"gemini:gemini-flash-latest, groq:openai/gpt-oss-20b, tavily, wikipedia",
-"ota_repo":"","ota_token":"","ota_auto":1
+"ota_repo":"dmymat/nabu-teacher","ota_token":"","ota_auto":1
 })";
 
 std::string file_read(const char *path) {
