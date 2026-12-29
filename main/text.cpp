@@ -261,3 +261,5 @@ std::vector<int16_t> resample(const int16_t *in, size_t n, int from, int to) {
     }
     return out;
 }
+
+bool hour_in(int h, int from, int to) { return from == to || (from < to ? h >= from && h < to : h >= from || h < to); }

@@ -28,5 +28,6 @@ std::string b64_encode(const uint8_t *d, size_t n);
 std::vector<uint8_t> b64_decode(const char *s, size_t n);
 bool is_stop_phrase(const std::string &heard);                      // «стоп», «до побачення», «досить»...
 bool is_noise_transcript(const std::string &heard);                 // типові вигадки Whisper на тиші
+bool hour_in(int h, int from, int to);                              // чи година в проміжку [from, to), можна через північ
 int version_cmp(const std::string &a, const std::string &b);        // "v1.10.0" > "1.9.3"
 std::vector<int16_t> resample(const int16_t *in, size_t n, int from, int to);

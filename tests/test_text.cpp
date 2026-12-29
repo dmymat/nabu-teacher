@@ -1,4 +1,5 @@
 #include "../main/face.h"
+#include "../main/presence_logic.h"
 #include "../main/text.h"
 #include <cmath>
 #include <cstdio>
@@ -46,6 +47,29 @@ int main() {
     std::vector<int16_t> in(2400); for (int i = 0; i < 2400; i++) in[i] = 10000 * sin(2 * M_PI * 440 * i / 24000);
     auto o = resample(in.data(), in.size(), 24000, 16000); CHECK(o.size() == 1600);
     double e = 0; for (int i = 10; i < 1590; i++) e += fabs(o[i] - 10000 * sin(2 * M_PI * 440 * i / 16000)); CHECK(e / 1580 < 150);
+
+    CHECK(hour_in(8, 8, 22)); CHECK(!hour_in(22, 8, 22)); CHECK(hour_in(23, 20, 2)); CHECK(hour_in(1, 20, 2)); CHECK(!hour_in(3, 20, 2)); CHECK(hour_in(5, 0, 0));
+    {   // присутність: 5 вимірів на секунду
+        using E = PresenceLogic::Event;
+        const float FAR = PresenceLogic::FAR;
+        PresenceLogic p; float t = 0; int in = 0, out = 0; uint32_t rs = 1;
+        auto rnd = [&] { rs = rs * 1664525u + 1013904223u; return (rs >> 8) / 16777216.0f; };
+        auto run = [&](float s, float cm, float jitter) {
+            in = out = 0;
+            for (int i = 0; i < s * 5; i++) { t += .2f; auto e = p.step(cm >= FAR ? FAR : cm + (rnd() - .5f) * jitter, t, 120, 20); in += e == E::Arrived; out += e == E::Left; }
+        };
+        run(60, FAR, 0); CHECK(!in && !p.present());
+        p.step(40, t += .2f, 120, 20); run(10, FAR, 0); CHECK(!in);                 // одне хибне відлуння
+        run(2, 70, 10); CHECK(in == 1 && p.present() && p.away() > 60);
+        run(3600, 70, 20); CHECK(!in && !out && p.present());                       // година за столом
+        run(10, FAR, 0); CHECK(!out); run(5, 70, 10); CHECK(!in && !out);           // відхилилися на 10 с
+        run(30, FAR, 0); CHECK(out == 1 && !p.present());
+        run(700, 100, 2); CHECK(in == 1 && out == 1 && !p.present());               // поставили стілець: через 10 хв це меблі
+        run(5, 60, 10); CHECK(in == 1 && p.present());                              // людина перед стільцем
+        run(60, 100, 2); CHECK(out == 1);
+        run(10, FAR, 0); run(3, 100, 10); CHECK(in == 1);                           // стілець прибрали, на його місці людина
+        run(60, 200, 5); CHECK(out == 1); run(60, 200, 5); CHECK(!in);              // далі за межу
+    }
 
     struct { FaceState s; const char *mood, *name; float lvl; } F[] = {
         {FaceState::Idle, "", "idle", 0}, {FaceState::Listen, "", "listen", .6f}, {FaceState::Think, "", "think", 0},

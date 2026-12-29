@@ -7,6 +7,7 @@
 #include "memory.h"
 #include "net.h"
 #include "ota.h"
+#include "presence.h"
 #include "text.h"
 #include "wake.h"
 #include <cstring>
@@ -78,6 +79,8 @@ static esp_err_t h_state(httpd_req_t *r) {
     cJSON_AddStringToObject(o, "ip", net::ip().c_str()); cJSON_AddNumberToObject(o, "rssi", net::rssi());
     cJSON_AddBoolToObject(o, "online", net::online()); cJSON_AddBoolToObject(o, "ap", net::ap_active());
     cJSON_AddBoolToObject(o, "oled", display::oled_found());
+    cJSON_AddBoolToObject(o, "sonar", presence::working()); cJSON_AddBoolToObject(o, "present", presence::present());
+    cJSON_AddNumberToObject(o, "cm", presence::cm());
     cJSON_AddNumberToObject(o, "mic", audio::in_level()); cJSON_AddNumberToObject(o, "wake", wake::last());
     cJSON_AddNumberToObject(o, "heap", heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024);
     cJSON_AddNumberToObject(o, "psram", heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024);

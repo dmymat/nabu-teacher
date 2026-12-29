@@ -7,6 +7,7 @@
 #include "memory.h"
 #include "net.h"
 #include "ota.h"
+#include "presence.h"
 #include "text.h"
 #include "web.h"
 #include <atomic>
@@ -140,6 +141,7 @@ static bool say(const std::string &text) {
 
 static bool listen(std::vector<int16_t> &pcm, bool preroll, int wait_s) {
     phase("слухаю", FaceState::Listen);
+    presence::quiet(true);
     audio::capture_begin(preroll);
     int64_t until = esp_timer_get_time() + wait_s * 1000000LL;
     for (;;) {
@@ -149,6 +151,7 @@ static bool listen(std::vector<int16_t> &pcm, bool preroll, int wait_s) {
         vTaskDelay(pdMS_TO_TICKS(20));
     }
     pcm = audio::capture_end();
+    presence::quiet(false);
     return pcm.size() > 4000;
 }
 
@@ -233,6 +236,35 @@ static void conversation(const std::string &typed = "") {
     if (talk(typed)) while (talk("")) {}
 }
 
+// Хтось підійшов після довгої відсутності. Якщо щось не вийшло, мовчимо: людина нічого не просила.
+static void greet(int away_s) {
+    int mode = cfg::num("presence_greet");
+    if (!mode || away_s < cfg::num("greet_away_min") * 60 || !net::online() || !net::time_ok()) return;
+    time_t now = time(nullptr);
+    tm x;
+    localtime_r(&now, &x);
+    if (!hour_in(x.tm_hour, cfg::num("greet_from"), cfg::num("greet_to"))) return;
+    phase("вітаюся", FaceState::Think);
+    JsonPtr m(cJSON_CreateArray());
+    add(m, "system", system_prompt());
+    for (auto &t : memory::recent(8)) add(m, t.role.c_str(), t.text);
+    add(m, "user", "(Це не слова людини, а подія: датчик помітив, що до тебе хтось підійшов, перед тим нікого не було " +
+        std::to_string(away_s / 60) + " хв. Привітайся першим: одне коротке тепле речення, доречне до часу доби. Не згадуй датчик і хвилини.)");
+    std::string raw;
+    bool woke = false;
+    audio::clear_interrupt();
+    if (!ai::chat(m, raw, false, [&] { return woke = woke || audio::take_wake() || interrupted(); })) { if (woke) conversation(); return; }
+    Reply r = parse_reply(raw);
+    if (r.speech.empty()) return;
+    display::mood(r.mood.empty() ? "happy" : r.mood);
+    memory::add_turn("user", "(підійшли до Набу)");
+    memory::add_turn("assistant", r.speech);
+    memory::save();
+    bool done = say(r.speech);
+    audio::resume();
+    if (!done || audio::take_wake() || mode == 2) conversation();
+}
+
 static void run_action(const std::string &a, const std::string &arg) {
     if (a == "listen") conversation();
     else if (a == "ask") { if (!trim(arg).empty()) conversation(utf8_cut(trim(arg), 1000)); }
@@ -249,18 +281,33 @@ static void run_action(const std::string &a, const std::string &arg) {
 
 static void app_task(void *) {
     bool pressed = false;
-    int64_t press_t = 0, last_talk = esp_timer_get_time(), next_check = 90LL * 1000000;
+    int64_t press_t = 0, last_talk = esp_timer_get_time(), last_here = last_talk, next_check = 90LL * 1000000;
     for (;;) {
         int64_t now = esp_timer_get_time();
         bool setup = net::ap_active();
         if (setup) phase("налаштування", FaceState::Setup);
-        else phase(net::online() ? "чекаю «Okay Nabu»" : "шукаю Wi-Fi", now - last_talk > 600LL * 1000000 ? FaceState::Sleep : FaceState::Idle);
+        else {                                                    // з датчиком спить, коли нікого немає; без нього через 10 хв тиші
+            if (presence::present()) last_here = now;
+            int64_t idle = now - std::max(last_talk, last_here);
+            bool sonar = presence::working(), sleep = idle > (sonar ? 60LL : 600LL) * 1000000;
+            int off = cfg::num("screen_off_min");
+            phase(net::online() ? "чекаю «Okay Nabu»" : "шукаю Wi-Fi", sleep ? FaceState::Sleep : FaceState::Idle);
+            display::power(!(sonar && sleep && off > 0 && idle > off * 60000000LL));
+        }
+        if (setup) display::power(true);
 
         std::pair<std::string, std::string> act;
         { std::lock_guard<std::mutex> l(mx); if (!actions.empty()) { act = actions.front(); actions.pop_front(); } }
-        if (!act.first.empty()) { run_action(act.first, act.second); last_talk = esp_timer_get_time(); continue; }
+        if (!act.first.empty()) { display::power(true); run_action(act.first, act.second); last_talk = esp_timer_get_time(); continue; }
 
-        if (audio::take_wake()) { conversation(); last_talk = esp_timer_get_time(); continue; }
+        if (audio::take_wake()) { display::power(true); conversation(); last_talk = esp_timer_get_time(); continue; }
+        int away;
+        if (presence::take_arrival(away) && !setup) {
+            last_here = now;
+            display::power(true); display::mood("happy");
+            greet(away);
+            continue;
+        }
         bool b = button();
         if (b && !pressed) press_t = now;
         if (b && now - press_t > 8000000) {                       // 8 с: забути Wi-Fi і відкрити налаштування
@@ -268,7 +315,7 @@ static void app_task(void *) {
             cfg::set("wifi_ssid", ""); cfg::set("wifi_pass", ""); cfg::set("web_pass", "");
             esp_restart();
         }
-        if (!b && pressed && now - press_t > 40000 && now - press_t < 2000000) { pressed = false; conversation(); last_talk = esp_timer_get_time(); continue; }
+        if (!b && pressed && now - press_t > 40000 && now - press_t < 2000000) { pressed = false; display::power(true); conversation(); last_talk = esp_timer_get_time(); continue; }
         pressed = b;
 
         if (now > 60000000 && (net::online() || setup)) ota::confirm();
@@ -294,6 +341,7 @@ extern "C" void app_main() {
     cfg::init();
     memory::init();
     display::init();
+    presence::init();
     net::init();
     if (!audio::init()) { result("Звук не запустився: перевірте піни на вкладці «Залізо»."); phase("помилка", FaceState::Error); }
     web::init();

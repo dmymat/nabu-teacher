@@ -2,6 +2,7 @@
 #include "audio.h"
 #include "config.h"
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <driver/i2c_master.h>
@@ -19,6 +20,7 @@ static FaceState st = FaceState::Boot;
 static i2c_master_dev_handle_t dev;
 static led_strip_handle_t strip;
 static int leds;
+static std::atomic<bool> lit{true};
 
 static bool cmd(std::initializer_list<uint8_t> c) {
     uint8_t b[32] = {0};
@@ -81,6 +83,7 @@ static void task(void *) {
     int64_t last = esp_timer_get_time();
     static uint8_t fb[sizeof(Face::fb)];
     TickType_t wake = xTaskGetTickCount();
+    bool shown = true;
     for (;;) {
         int64_t now = esp_timer_get_time();
         FaceState s;
@@ -92,7 +95,11 @@ static void task(void *) {
             memcpy(fb, face.fb, sizeof fb);
         }
         last = now;
-        if (dev) oled_flush(fb);
+        bool want = lit;
+        if (dev && (want || shown)) {
+            if (want) oled_flush(fb);
+            if (want != shown && cmd({(uint8_t)(want ? 0xAF : 0xAE)})) shown = want;
+        }
         led_frame(s, now / 1e6f);
         vTaskDelayUntil(&wake, pdMS_TO_TICKS(40));
     }
@@ -115,6 +122,7 @@ void init() {
 void state(FaceState s) { std::lock_guard<std::mutex> l(mx); st = s; face.set_state(s); }
 void mood(const std::string &m) { std::lock_guard<std::mutex> l(mx); face.set_mood(m); }
 void caption(const std::string &c) { std::lock_guard<std::mutex> l(mx); face.set_caption(c); }
+void power(bool on) { lit = on; }
 bool oled_found() { return dev != nullptr; }
 void frame(uint8_t *o) { std::lock_guard<std::mutex> l(mx); memcpy(o, face.fb, sizeof face.fb); }
 }

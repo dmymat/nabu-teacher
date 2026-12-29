@@ -17,6 +17,7 @@ static const char DEFAULTS[] = R"({
 "pin_spk_lrc":46,"pin_spk_bclk":9,"pin_spk_din":8,
 "pin_led":16,"led_count":8,"led_brightness":40,
 "pin_sda":41,"pin_scl":42,"oled_type":"sh1106","oled_flip":0,
+"pin_trig":17,"pin_echo":18,"presence":1,"presence_cm":120,"presence_hold_s":20,"presence_greet":1,"greet_away_min":30,"greet_from":8,"greet_to":22,"screen_off_min":5,
 "volume":60,"mic_gain":4,"aec_delay":640,
 "wake_cutoff":97,"barge_mode":2,"barge_sens":5,"silence_ms":900,"followup_s":8,
 "user_name":"","city":"Київ","tz":"EET-2EEST,M3.5.0/3,M10.5.0/4","level":"середній","correct":2,"persona":"",
