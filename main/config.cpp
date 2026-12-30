@@ -30,7 +30,7 @@ static const char DEFAULTS[] = R"({
 "tts_chain":"gemini:gemini-3.8-flash-tts/Charon, gemini:gemini-3.8-flash-lite-tts/Charon, gemini:gemini-3.1-flash-tts-preview/Charon, azure:uk-UA-OstapNeural, eleven:pNInz6obpgDQGcFmaJgB, gcloud:uk-UA-Wavenet-A, gtranslate",
 "search_chain":"tavily, groq:openai/gpt-oss-120b, gemini:gemini-flash-latest, wikipedia",
 "proactive":2,"proactive_min":120,"proactive_max":3,"presence_confirm_s":20,
-"live":1,"live_google":0,"live_chain":"gemini-4-live, gemini-3.8-live","live_voice":"Charon","live_lang":"uk-UA","live_idle_s":25,
+"live":1,"live_google":0,"live_chain":"gemini-4-live, gemini-3.8-live, gemini-live-1, gemini-3.1-flash-live-preview, gemini-2.5-flash-native-audio-latest","live_voice":"Charon","live_lang":"uk-UA","live_idle_s":25,
 "news":1,"news_sources":"Суспільне, Українська правда, BBC Україна, DW Україна, Економічна правда, Укрінформ Культура, Читомо, nauka.ua","topics":1,"topic_fields":"психологія, стосунки, кохання, сімʼя, долі людей, видатні жінки, суспільство, традиції, країни та звичаї, етикет, економіка, гроші, карʼєра, філософія, мораль, мистецтво, мода, аромати, дизайн, архітектура, фотографія, театр, музика, література, кіно, серіали, гумор, таємниці, детективи, афери, шпигуни, подорожі, місто, Київ, Україна, історія, археологія, міфологія, мова, мозок, сон, тіло і здоровʼя, їжа та напої, біологія, тварини, рослини, океан, клімат, географія, фізика, хімія, астрономія, техніка, штучний інтелект, винаходи, майбутнє, математика, ігри, спорт","closed_topics":"",
 "podcasts":"Наука Післязавтра, WAS - Популярна історія, Кіно-Не-Кіно, Області кіно","admin_pass":"","admin_hint":"",
 "ota_repo":"dmymat/nabu-teacher","ota_token":"","ota_auto":1,"log_push":1,"log_token":""

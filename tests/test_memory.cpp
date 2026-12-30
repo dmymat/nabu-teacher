@@ -86,6 +86,8 @@ static void test_new() {
         "W (5) info: https://api.open-meteo.com/v1/forecast?latitude=12.34: немає звʼязку 0\nE (6) net: хост 10.0.0.27 aa:bb:cc:dd:ee:ff\nE (7) net: хост 10.0.0.27 aa:bb:cc:dd:ee:ff\nW (8) ai: Марія сказала «таємницю» з a@b.com\nN (9) app: причина запуску: живлення (1)\nW (10) wifi: MyHome\n", {"Марія", ""});
     for (auto x : {"секрет", "TESTKEY", "Марія", "latitude", "10.0.0", "aa:bb", "таємницю", "a@b", "MyHome", "live: людина"}) CHECK(lg.find(x) == std::string::npos);
     for (auto x : {"gemini-4-live: HTTP 429 quota", "42001234 4200abcd", "ще 1 разів", "причина запуску: живлення", "api.open-meteo.com"}) CHECK(lg.find(x) != std::string::npos);
+    { std::string x = run("abilities", "{}"), y = run("abilities", R"({"about":"подкасти"})");
+      CHECK(x.find("таймери") != std::string::npos && x.find("nabu.local") != std::string::npos && y.find("інший випуск") != std::string::npos && y.find("курс євро") == std::string::npos); }
     // повітря й бурі
     CHECK(air_text(18, 7).find("добра") != std::string::npos && air_text(75, 40).find("зачинити") != std::string::npos);
     CHECK(utc_epoch(2027, 1, 1, 18) == 1798826400);
@@ -203,7 +205,7 @@ int main() {
     topics::save(); topics::init(); CHECK(has(topics::to_json(), "Острови Яп"));
     // опис інструментів
     JsonPtr l(skills::for_live()), c(skills::for_chat());
-    CHECK(cJSON_GetArraySize(l) == 21 && cJSON_GetArraySize(c) == 17 && !has(json_print(c), "STRING") && !has(json_print(l), "\"live\""));
+    CHECK(cJSON_GetArraySize(l) == 22 && cJSON_GetArraySize(c) == 18 && !has(json_print(c), "STRING") && !has(json_print(l), "\"live\""));
     printf(bad ? "memory: %d failed\n" : "memory: all ok\n", bad);
     return bad != 0;
 }

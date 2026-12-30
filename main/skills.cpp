@@ -36,6 +36,7 @@ static const char SPEC[] = R"([
 {"name":"timer","behavior":"BLOCKING","description":"Таймер: «засічи десять хвилин», «скільки лишилося?», «скасуй таймер».","parameters":{"type":"OBJECT","properties":{"action":{"type":"STRING","enum":["set","list","cancel"]},"minutes":{"type":"NUMBER","description":"для set; пів години = 30, півтори хвилини = 1.5"},"seconds":{"type":"NUMBER"},"text":{"type":"STRING","description":"для чого таймер, якщо сказали: «макарони»"},"all":{"type":"BOOLEAN","description":"для cancel: скасувати всі"}},"required":["action"]}},
 {"name":"reminder","behavior":"BLOCKING","description":"Нагадування вголос у призначений час: «нагадай завтра о девʼятій подзвонити мамі», «щодня о восьмій нагадуй про ліки», «що ти маєш нагадати?», «скасуй нагадування про…». Поточні дату й час знаєш із вказівок. Не сказали годину, спершу перепитай.","parameters":{"type":"OBJECT","properties":{"action":{"type":"STRING","enum":["add","list","cancel"]},"text":{"type":"STRING","description":"про що, коротко, так, щоб звучало після слова «Нагадую:»: «подзвонити мамі»"},"when":{"type":"STRING","description":"місцевий час у вигляді 2026-12-31 09:00; для повторюваного перший раз"},"in_minutes":{"type":"NUMBER","description":"якщо сказали «за годину», «через двадцять хвилин», «відклади»: замість when"},"repeat":{"type":"STRING","enum":["none","daily","weekdays","weekly"]},"all":{"type":"BOOLEAN","description":"для cancel: скасувати всі"}},"required":["action"]}},
 {"name":"podcast","behavior":"BLOCKING","description":"Увімкнути український подкаст: «увімкни подкаст про історію», «постав щось послухати», «продовж подкаст», «інший випуск», «вимкни подкаст», «які є подкасти про кіно?». Викликай одразу, без запитань.","parameters":{"type":"OBJECT","properties":{"action":{"type":"STRING","enum":["play","resume","next","stop","list"],"description":"play = знайти й увімкнути; resume = далі з того самого місця; next = інший випуск того самого подкасту"},"about":{"type":"STRING","description":"назва подкасту або 1-3 слова теми українською, називний відмінок; порожньо = щось з улюблених"}},"required":["action"]}},
+{"name":"abilities","behavior":"BLOCKING","description":"Що ти вмієш: «що ти вмієш?», «чим можеш допомогти?», «які в тебе функції?», «як тобою користуватися?», «як увімкнути…?». Викликай завжди, з голови не відповідай.","parameters":{"type":"OBJECT","properties":{"about":{"type":"STRING","description":"якщо питають про щось одне: подкасти, нагадування, гучність; інакше порожньо"}}}},
 {"name":"quiet_for","description":"Людина зайнята або просить поки не турбувати: якийсь час не озиватися першим. Для «ніколи не починай сам» є set_initiative.","parameters":{"type":"OBJECT","properties":{"minutes":{"type":"INTEGER"}},"required":["minutes"]}},
 {"name":"forget","behavior":"BLOCKING","description":"Людина просить щось забути, не памʼятати, стерти. Викликай одразу, не відмовляй і не розпитуй навіщо.","parameters":{"type":"OBJECT","properties":{"scope":{"type":"STRING","enum":["about","last","all"],"description":"about = про щось певне; last = щойно сказане; all = геть усе про людину"},"about":{"type":"ARRAY","items":{"type":"STRING"},"description":"для about: 1-3 ключові слова в називному відмінку, кожне окремо; лише ті, що точно вказують на тему, без загальних"},"confirmed":{"type":"BOOLEAN","description":"для all: людина щойно підтвердила, що стерти треба все"}},"required":["scope"]}},
 {"name":"close_topic","behavior":"BLOCKING","description":"Закрити тему назавжди: «не говори зі мною про…», «ця тема мені неприємна».","parameters":{"type":"OBJECT","properties":{"topic":{"type":"STRING","description":"1-3 слова в називному відмінку"}},"required":["topic"]}},
@@ -130,6 +131,26 @@ static std::string topic_ban(const std::string &t0, bool close, bool dry) {
     return "Тему закрито. Скажи одним теплим реченням, що більше її не торкатимешся, не питай чому й запропонуй щось інше.";
 }
 
+static std::string abilities(const std::string &about) {
+    static const char *A[][2] = {
+        {"розмова й цікаві історії", "розмова, тема, історія: «розкажи щось цікаве», «поговорімо про моду», «давай про інше», «не говори зі мною про…»; закінчити «до побачення»"},
+        {"українська мова", "українська мова, помилка, урок, переклад: сам підказує правильний варіант, ще «як українською сказати…», «чому так правильно?»"},
+        {"подкасти", "подкаст, послухати: «увімкни подкаст про історію», «які є подкасти про кіно?», «продовж подкаст», «інший випуск»; зупинити: «Okay Nabu» і «вимкни подкаст» або кнопка"},
+        {"таймери й нагадування", "таймер, нагадування, будильник: «засічи десять хвилин», «нагадай завтра о девʼятій подзвонити мамі», «щодня о восьмій нагадуй про ліки», «відклади», «скасуй таймер»"},
+        {"погода, повітря, сонце, магнітні бурі, світло й тривоги", "погода, повітря, сонце, захід, магнітна буря, світло, відключення, тривога: «яка завтра погода?», «о котрій заходить сонце?», «чи буде магнітна буря?», «коли вимкнуть світло?», «вимкни сповіщення про тривоги»"},
+        {"новини, енциклопедія, пошук і курс валют", "новини, пошук, енциклопедія, курс, валюта: «що нового у світі?», «хто така Леся Українка?», «який курс євро?»"},
+        {"памʼять", "памʼять, забути, минула розмова: «запамʼятай, що…», «про що ми говорили вчора?», «забудь про…»"},
+        {"гучність і вдача", "гучність, голос, тиша: «говори голосніше», «гучність сорок», «озивайся раз на годину», «не турбуй мене дві години»"}};
+    std::string all, some;
+    for (auto &a : A) {
+        std::string l = std::string("- ") + a[0] + ". " + (strchr(a[1], ':') + 2) + "\n";
+        all += l;
+        if (!about.empty() && mentions(std::string(a[0]) + " " + a[1], about)) some += l;
+    }
+    if (!some.empty()) return some + "Поясни саме це двома реченнями й дай одну-дві фрази для прикладу.";
+    return all + "Повний перелік є на nabu.local, вкладка «Що вміє».\nРозкажи живо, трьома-чотирма реченнями: назви пʼять-шість найкорисніших умінь і дві-три фрази для прикладу. Не зачитуй усього списку й нічого не додавай від себе.";
+}
+
 skills::Result skills::run(const std::string &n, const cJSON *a, bool dry) {
     ESP_LOGI(TAG, "%s %s", n.c_str(), utf8_cut(json_print(a), 180).c_str());
     if (n == "correct_mistake") { if (!dry) memory::add_fix({jstr(a, "wrong"), jstr(a, "right"), jstr(a, "why")}); return {}; }
@@ -149,6 +170,7 @@ skills::Result skills::run(const std::string &n, const cJSON *a, bool dry) {
         if (!dry) cfg::tweak("alerts", m == "on" ? "1" : "0");
         return {m == "on" ? "Увімкнено: скажеш уголос про тривогу й відбій. Підтвердь одним реченням." : "Вимкнено: про тривоги більше не казатимеш. Підтвердь одним реченням.", false};
     }
+    if (n == "abilities") return {abilities(jstr(a, "about")), false};
     if (n == "timer" || n == "reminder") return {reminders::tool(n, a, dry), false};
     if (n == "podcast") { bool go; std::string t = podcast::tool(a, dry, go); return {t, false, go}; }
     if (n == "forget") return {forget(a, dry), false};
