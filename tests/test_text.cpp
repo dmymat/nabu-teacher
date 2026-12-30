@@ -1,5 +1,7 @@
 #include "../main/face.h"
+#include "../main/lesson.h"
 #include "../main/presence_logic.h"
+#include "../main/speaker.h"
 #include "../main/text.h"
 #include <cmath>
 #include <cstdio>
@@ -14,6 +16,11 @@ static void dump(Face &f, const char *n) {
     fclose(o);
 }
 int main() {
+    {
+        auto v = rss_items("<channel><title>Стрічка</title><item><title><![CDATA[Кіт &amp; пес]]></title><link>x</link><description>&lt;p&gt;Вони \n дружать&lt;/p&gt;</description></item><item> <title>Зорі</title> <media:title>Зорі</media:title><media:description type=\"plain\">Їх багато</media:description><description>довге</description></item><item><title>Без змісту</title><description/></item><item><title>обірв", 9);
+        CHECK(v.size() == 3 && v[0].first == "Кіт & пес" && v[0].second == "Вони дружать" && v[1].second == "Їх багато" && v[2].second.empty());
+        CHECK(is_grim("Ракета влучила в склад") && !is_grim("Кріт виліз на три метри вгору"));
+    }
     Reply r = parse_reply("<think>hmm</think>[[mood:happy]]Чудово! Краще казати «наступна зупинка».[[fix:слідуюча зупинка|наступна зупинка|калька]][[mem:має кота]]");
     EQ(r.speech, "Чудово! Краще казати «наступна зупинка».");
     EQ(r.mood, "happy"); CHECK(r.fixes.size() == 1); EQ(r.fixes[0].right, "наступна зупинка"); EQ(r.fixes[0].why, "калька");
@@ -49,6 +56,83 @@ int main() {
     double e = 0; for (int i = 10; i < 1590; i++) e += fabs(o[i] - 10000 * sin(2 * M_PI * 440 * i / 16000)); CHECK(e / 1580 < 150);
 
     CHECK(hour_in(8, 8, 22)); CHECK(!hour_in(22, 8, 22)); CHECK(hour_in(23, 20, 2)); CHECK(hour_in(1, 20, 2)); CHECK(!hour_in(3, 20, 2)); CHECK(hour_in(5, 0, 0));
+    {   // передискретизація потоком: шматками й одним куском однаково, тон чистий, частота та сама
+        std::vector<int16_t> a(24000), whole, parts;
+        for (int f : {300, 3000, 6000}) {
+            for (int i = 0; i < 24000; i++) a[i] = 12000 * sin(2 * M_PI * f * i / 24000.0);
+            whole.clear(); parts.clear();
+            Down24to16 d1, d2;
+            d1.push(a.data(), a.size(), whole);
+            for (size_t i = 0, k = 1; i < a.size(); i += k, k = k * 7 % 641 + 1) d2.push(&a[i], std::min(k, a.size() - i), parts);
+            CHECK(whole.size() == 16000); CHECK(whole == parts);
+            double c = 0, s = 0, e = 0; int N = 0;
+            for (int i = 100; i < 15900; i++, N++) { c += whole[i] * cos(2 * M_PI * f * i / 16000.0); s += whole[i] * sin(2 * M_PI * f * i / 16000.0); }
+            c = 2 * c / N; s = 2 * s / N;
+            for (int i = 100; i < 15900; i++) e += pow(whole[i] - c * cos(2 * M_PI * f * i / 16000.0) - s * sin(2 * M_PI * f * i / 16000.0), 2);
+            double amp = hypot(c, s), err = sqrt(e / N);
+            if (!(amp > 10500 && amp < 12500 && err < 250)) { printf("resample %d Hz: amp %.0f err %.0f\n", f, amp, err); bad++; }
+        }
+    }
+    {   // динамік: немає стрибків на краях, немає перевантаження, тихе гучнішає
+        Speaker s; std::vector<int16_t> out; int left = 16000, pos = 0;
+        for (int b = 0; b < 120; b++) {
+            int16_t d[256];
+            int have = b < 5 ? 1000 : left;                            // спершу даних мало
+            size_t w = s.want(have, 256), n = std::min<size_t>(w, left);
+            for (size_t i = 0; i < n; i++, pos++) d[i] = 30000 * cos(2 * M_PI * 200 * pos / 16000.0);
+            left -= n; s.process(d, n, 256, 1, 2.5f); out.insert(out.end(), d, d + 256);
+        }
+        int jump = 0, peak = 0;
+        for (size_t i = 1; i < out.size(); i++) { jump = std::max(jump, abs(out[i] - out[i - 1])); peak = std::max(peak, abs(out[i])); }
+        CHECK(left == 0); CHECK(out[256 * 4] == 0); if (jump > 5000 || peak > 32100) { printf("speaker jump %d peak %d\n", jump, peak); bad++; }
+        CHECK(s.gaps == 0);
+        Speaker q; int16_t d[256]; int m = 0; q.want(9999, 256);
+        for (int k = 0; k < 4; k++) { for (int i = 0; i < 256; i++) d[i] = 3000 * sin(2 * M_PI * 200 * i / 16000.0); q.process(d, 256, 256, 1, 2.5f); for (int x : d) m = std::max(m, abs(x)); }
+        CHECK(m > 7000 && m < 7600);
+        Speaker t; int got = 0; for (int b = 0; b < 20; b++) got += t.want(900, 256) > 0; CHECK(got > 0);   // короткий сигнал теж звучить
+    }
+    {   // кіт пробіг за 4 с, людина сидить
+        PresenceLogic p; float t = 100; p.reset(t);
+        auto run = [&](float cm, float s) { float m = 0; for (float e = t + s; t < e; t += 0.18f) { p.step(cm, t, 120, 20); m = std::max(m, p.steady(t)); } return m; };
+        run(PresenceLogic::FAR, 10);
+        CHECK(run(60, 4) < 6); CHECK(run(PresenceLogic::FAR, 10) < 9); CHECK(p.steady(t) == 0);
+        run(60, 4); CHECK(p.steady(t) < 5);                                // нова поява рахується спочатку
+        run(70, 20); CHECK(p.steady(t) > 20);
+        run(PresenceLogic::FAR, 2); run(70, 2); CHECK(p.steady(t) > 20);   // коротка втрата не збиває
+    }
+    {   // уроки
+        using namespace lesson;
+        Card c; c.f = {"приймати участь", "брати участь", ""}; long t = 1000000;
+        miss(c, t, t - 60); CHECK(c.n == 2 && c.box == 0 && due(c, t));
+        miss(c, t + 30, t - 60); CHECK(c.n == 2);                         // та сама розмова
+        CHECK(right(c, t + 60) && c.box == 1 && !due(c, t + 3600)); CHECK(!right(c, t + 120) && c.box == 1);
+        CHECK(due(c, t + 60 + DAY));
+        for (int i = 0; i < 6; i++) { t += 40 * DAY; right(c, t); }
+        CHECK(c.box == LEARNED && !due(c, t + 40 * DAY));
+        miss(c, t + DAY, 0); CHECK(c.box == 0 && due(c, t + DAY));
+        CHECK(same("Брати участь.", "брати участь")); CHECK(same("я хочу брати участь", "брати участь"));
+        CHECK(!same("кіт", "кітель")); CHECK(!same("", "а")); CHECK(!same("рік", "цього рік"));
+    }
+    {   // «забудь про…», закриті теми, гучність голосом
+        CHECK(mentions("Людина планує відвідати театр драми", "театру")); CHECK(mentions("Говорили про розлучення", "розлучилася"));
+        CHECK(!mentions("Людина любить каву", "театр")); CHECK(!mentions("Будь-що", "про це")); CHECK(!mentions("Будь-що", ""));
+        CHECK(mentions("У мами день народження", "мама")); CHECK(mentions("Памʼятає про здоров'я брата", "здоровʼя брата"));
+        CHECK(!mentions("Любить собак", "собака сусіда")); CHECK(!mentions("Кіт спить", "китай"));
+        CHECK(similar("Людина працює лікарем у Львові", "Працює у Львові лікарем")); CHECK(!similar("Людина має брата", "Людина має сестру"));
+        CHECK(!similar("Любить каву", "Любить каву з молоком і корицею вранці"));
+        CHECK(is_rude("Ну і хуй з ним") && is_rude("Бля, забув") && !is_rude("Нова сукня з Херсона, бляха-муха") && !is_rude("гребати небо"));
+        CHECK(volume_step(36, "louder") == 49 && volume_step(36, "quieter") == 27 && volume_step(90, "much_louder") == 100 && volume_step(6, "quieter") == 5);
+        CHECK(volume_step(5, "louder") == 9 && volume_step(40, "") == 40);
+        auto f = wiki_facts("== 1 ==\n* [[Nissan|Японський автовиробник]] радить сильно стукати по капоту для '''[[Неко Банбан|порятунку котів]]'''<!--.-- [[Користувач:X|X]] (UTC)-->\n"
+                            "[[Файл:a.jpg|праворуч]]\n* коротко\n* Основу сучасного унітазу <small>''(на рисунку)''</small> розробив [[Александр Каммінг|'''годинникар''']] {{x|y}}");
+        CHECK(f.size() == 2 && f[0] == "Японський автовиробник радить сильно стукати по капоту для порятунку котів" && f[1] == "Основу сучасного унітазу розробив годинникар");
+    }
+    {
+        auto q = speech_chunks("Так! Це правильна відповідь, і ти молодець. Тепер спробуймо інше. Скажи речення. Я слухаю тебе.");
+        CHECK(q.size() == 2);
+        std::string all; for (auto &x : q) all += x; CHECK(all.find("слухаю") != std::string::npos && all.find("Так") == 0);
+        CHECK(speech_chunks("Привіт.").size() == 1);
+    }
     {   // присутність: 5 вимірів на секунду
         using E = PresenceLogic::Event;
         const float FAR = PresenceLogic::FAR;

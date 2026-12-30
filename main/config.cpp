@@ -17,18 +17,23 @@ static const char DEFAULTS[] = R"({
 "pin_spk_lrc":46,"pin_spk_bclk":9,"pin_spk_din":8,
 "pin_led":16,"led_count":8,"led_brightness":40,
 "pin_sda":41,"pin_scl":42,"oled_type":"sh1106","oled_flip":0,
-"pin_trig":17,"pin_echo":18,"presence":1,"presence_cm":120,"presence_hold_s":20,"presence_greet":1,"greet_away_min":30,"greet_from":8,"greet_to":22,"screen_off_min":5,
-"volume":60,"mic_gain":4,"aec_delay":640,
+"pin_trig":17,"pin_echo":18,"presence":1,"presence_cm":120,"presence_hold_s":20,"presence_greet":1,"greet_away_min":30,"greet_from":8,"greet_to":22,"screen_off_min":0,
+"volume":50,"loudness":2,"spk_max":65,"spk_cut_hz":150,"mic_gain":4,"aec_delay":2024,
 "wake_cutoff":97,"barge_mode":2,"barge_sens":5,"silence_ms":900,"followup_s":8,
-"user_name":"","city":"Київ","tz":"EET-2EEST,M3.5.0/3,M10.5.0/4","level":"середній","correct":2,"persona":"",
+"user_name":"","gender":"","city":"Київ","area":"","alerts":0,"alert_region":"31","power_group":"","tz":"EET-2EEST,M3.5.0/3,M10.5.0/4","level":"середній","correct":2,"persona":"",
 "key_groq":"","key_gemini":"","key_mistral":"","key_openrouter":"",
 "key_azure":"","azure_region":"westeurope","key_gcloud":"","key_eleven":"","key_tavily":"",
 "local_url":"","local_key":"",
-"stt_chain":"groq:whisper-large-v3, groq:whisper-large-v3-turbo, gemini:gemini-flash-latest, azure, mistral:voxtral-mini-latest",
-"llm_chain":"gemini:gemini-flash-latest, groq:openai/gpt-oss-120b, mistral:mistral-small-latest, openrouter:openrouter/free, groq:openai/gpt-oss-20b, local:default",
-"tts_chain":"azure:uk-UA-OstapNeural, gemini:gemini-3.8-flash-tts/Charon, gcloud:uk-UA-Wavenet-A, eleven:pNInz6obpgDQGcFmaJgB, gtranslate",
-"search_chain":"gemini:gemini-flash-latest, groq:openai/gpt-oss-20b, tavily, wikipedia",
-"ota_repo":"dmymat/nabu-teacher","ota_token":"","ota_auto":1
+"stt_chain":"groq:whisper-large-v3, groq:whisper-large-v3-turbo, gemini:gemini-flash-lite-latest, gemini:gemini-flash-latest, azure, mistral:voxtral-mini-latest",
+"llm_chain":"gemini:gemini-3.5-flash-lite, groq:openai/gpt-oss-120b, gemini:gemini-3.1-flash-lite, groq:openai/gpt-oss-20b, openrouter:openrouter/free, gemini:gemini-flash-latest, mistral:mistral-small-latest, local:default",
+"topic_chain":"gemini:gemini-flash-latest, gemini:gemini-3.5-flash-lite, gemini:gemini-3.1-flash-lite, mistral:mistral-small-latest",
+"tts_chain":"gemini:gemini-3.8-flash-tts/Charon, gemini:gemini-3.8-flash-lite-tts/Charon, gemini:gemini-3.1-flash-tts-preview/Charon, azure:uk-UA-OstapNeural, eleven:pNInz6obpgDQGcFmaJgB, gcloud:uk-UA-Wavenet-A, gtranslate",
+"search_chain":"tavily, groq:openai/gpt-oss-120b, gemini:gemini-flash-latest, wikipedia",
+"proactive":2,"proactive_min":120,"proactive_max":3,"presence_confirm_s":20,
+"live":1,"live_google":0,"live_chain":"gemini-4-live, gemini-3.8-live","live_voice":"Charon","live_lang":"uk-UA","live_idle_s":25,
+"news":1,"news_sources":"Суспільне, Українська правда, BBC Україна, DW Україна, Економічна правда, Укрінформ Культура, Читомо, nauka.ua","topics":1,"topic_fields":"психологія, стосунки, кохання, сімʼя, долі людей, видатні жінки, суспільство, традиції, країни та звичаї, етикет, економіка, гроші, карʼєра, філософія, мораль, мистецтво, мода, аромати, дизайн, архітектура, фотографія, театр, музика, література, кіно, серіали, гумор, таємниці, детективи, афери, шпигуни, подорожі, місто, Київ, Україна, історія, археологія, міфологія, мова, мозок, сон, тіло і здоровʼя, їжа та напої, біологія, тварини, рослини, океан, клімат, географія, фізика, хімія, астрономія, техніка, штучний інтелект, винаходи, майбутнє, математика, ігри, спорт","closed_topics":"",
+"podcasts":"Наука Післязавтра, WAS - Популярна історія, Кіно-Не-Кіно, Області кіно","admin_pass":"","admin_hint":"",
+"ota_repo":"dmymat/nabu-teacher","ota_token":"","ota_auto":1,"log_push":1,"log_token":""
 })";
 
 std::string file_read(const char *path) {
@@ -112,23 +117,31 @@ std::vector<std::string> list(const char *k) {
     return out;
 }
 bool is_secret(const std::string &k) {
-    return k.rfind("key_", 0) == 0 || k == "wifi_pass" || k == "web_pass" || k == "ota_token" || k == "local_key";
+    return k.rfind("key_", 0) == 0 || k == "wifi_pass" || k == "web_pass" || k == "admin_pass" || k == "ota_token" || k == "log_token" || k == "local_key";
 }
-cJSON *public_json() {
+bool is_user(const std::string &k) {
+    static const char *U[] = {"user_name", "gender", "city", "area", "alerts", "power_group", "level", "correct", "persona", "volume", "live_voice", "proactive", "proactive_min", "proactive_max",
+                              "presence_greet", "greet_from", "greet_to", "news", "news_sources", "podcasts", "topics", "topic_fields", "closed_topics"};
+    for (auto u : U) if (k == u) return true;
+    return false;
+}
+cJSON *public_json(bool admin) {
     std::lock_guard<std::recursive_mutex> l(mx);
     cJSON *o = cJSON_CreateObject(), *it;
     cJSON_ArrayForEach(it, conf) {
+        if (!admin && !is_user(it->string)) continue;
         if (is_secret(it->string)) cJSON_AddBoolToObject(o, it->string, it->valuestring && *it->valuestring);
         else cJSON_AddItemToObject(o, it->string, cJSON_Duplicate(it, true));
     }
     return o;
 }
-bool update(const cJSON *patch) {
+bool update(const cJSON *patch, bool admin) {
     if (!cJSON_IsObject(patch)) return false;
     {
         std::lock_guard<std::recursive_mutex> l(mx);
         const cJSON *it;
         cJSON_ArrayForEach(it, patch) {
+            if (!admin && !is_user(it->string)) continue;
             if (is_secret(it->string)) {
                 if (!cJSON_IsString(it) || !*it->valuestring) continue;
                 if (!strcmp(it->valuestring, "-")) { JsonPtr e(cJSON_CreateString("")); put(it->string, e); continue; }
@@ -138,6 +151,16 @@ bool update(const cJSON *patch) {
     }
     save();
     return true;
+}
+static bool unsaved;
+void tweak(const char *k, const std::string &v) {
+    JsonPtr j(cJSON_CreateString(v.c_str()));
+    std::lock_guard<std::recursive_mutex> l(mx);
+    if (put(k, j)) unsaved = true;
+}
+void flush() {
+    { std::lock_guard<std::recursive_mutex> l(mx); if (!unsaved) return; unsaved = false; }
+    save();
 }
 void set(const char *k, const std::string &v) {
     JsonPtr j(cJSON_CreateString(v.c_str()));

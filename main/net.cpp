@@ -154,6 +154,7 @@ std::string scan_json() {
 static esp_err_t on_http(esp_http_client_event_t *e) {
     if (e->event_id == HTTP_EVENT_ON_HEADER) {
         Resp *r = (Resp *)e->user_data;
+        if (!r) return ESP_OK;
         if (!strcasecmp(e->header_key, "location")) r->location = e->header_value;
         if (!strcasecmp(e->header_key, "retry-after")) r->retry_after = atoi(e->header_value);
     }
@@ -168,7 +169,7 @@ Resp http(const char *method, const std::string &url, const Headers &h, const st
     c.url = url.c_str(); c.timeout_ms = 8000; c.crt_bundle_attach = esp_crt_bundle_attach;
     c.event_handler = on_http; c.user_data = &r; c.buffer_size = 4096; c.buffer_size_tx = 2048;
     c.user_agent = "nabu-teacher"; c.disable_auto_redirect = true;
-    c.method = !strcmp(method, "POST") ? HTTP_METHOD_POST : HTTP_METHOD_GET;
+    c.method = !strcmp(method, "POST") ? HTTP_METHOD_POST : !strcmp(method, "PUT") ? HTTP_METHOD_PUT : HTTP_METHOD_GET;
     auto cl = esp_http_client_init(&c);
     if (!cl) { r.err = "погана адреса"; return r; }
     for (auto &x : h) esp_http_client_set_header(cl, x.first.c_str(), x.second.c_str());
@@ -214,5 +215,67 @@ Resp http(const char *method, const std::string &url, const Headers &h, const st
     esp_http_client_close(cl);
     esp_http_client_cleanup(cl);
     return r;
+}
+
+void Stream::close() {
+    if (cl) { esp_http_client_close((esp_http_client_handle_t)cl); esp_http_client_cleanup((esp_http_client_handle_t)cl); }
+    cl = nullptr;
+}
+bool Stream::open(std::string url, int64_t from, const std::function<bool()> &cancel) {
+    int64_t until = esp_timer_get_time() + 20 * 1000000LL;
+    for (int hop = 0; hop < 7; hop++) {
+        close();
+        if (!up) { err = "немає Wi-Fi"; return false; }
+        Resp r;
+        esp_http_client_config_t c = {};
+        c.url = url.c_str(); c.timeout_ms = 8000; c.crt_bundle_attach = esp_crt_bundle_attach;
+        c.event_handler = on_http; c.user_data = &r; c.buffer_size = 4096; c.buffer_size_tx = 4096;
+        c.user_agent = "nabu-teacher"; c.disable_auto_redirect = true;
+        auto h = esp_http_client_init(&c);
+        if (!h) { err = "погана адреса"; return false; }
+        cl = h;
+        if (from > 0) esp_http_client_set_header(h, "Range", ("bytes=" + std::to_string(from) + "-").c_str());
+        esp_err_t e = esp_http_client_open(h, 0);
+        if (e != ESP_OK) { err = std::string("зʼєднання: ") + esp_err_to_name(e); close(); return false; }
+        esp_http_client_set_timeout_ms(h, 300);
+        int64_t n;
+        while ((n = esp_http_client_fetch_headers(h)) == -ESP_ERR_HTTP_EAGAIN) if ((cancel && cancel()) || esp_timer_get_time() > until) { err = "немає відповіді"; close(); return false; }
+        esp_http_client_set_user_data(h, nullptr);               // r далі не існує
+        if (n < 0) { err = "сервер не відповів"; close(); return false; }
+        int st = esp_http_client_get_status_code(h);
+        if (st >= 300 && st < 400 && !r.location.empty()) {
+            size_t p = url.find("//"), q = p == std::string::npos ? p : url.find('/', p + 2);
+            url = r.location[0] == '/' ? (r.location.rfind("//", 0) ? url.substr(0, q) : url.substr(0, url.find(':') + 1)) + r.location : r.location;
+            continue;
+        }
+        if (st != 200 && st != 206) { err = "HTTP " + std::to_string(st); close(); return false; }
+        start = st == 206 ? from : 0; total = esp_http_client_get_content_length(h); got = 0;
+        return true;
+    }
+    err = "забагато переадресацій"; close();
+    return false;
+}
+int Stream::read(char *d, int n) {
+    if (!cl) return -1;
+    auto h = (esp_http_client_handle_t)cl;
+    int k = esp_http_client_read(h, d, n);
+    if (k == -ESP_ERR_HTTP_EAGAIN) return up ? WAIT : -1;
+    if (k > 0) { got += k; return k; }
+    return k < 0 || (total > 0 && got < total) || (esp_http_client_is_chunked_response(h) && !esp_http_client_is_complete_data_received(h)) ? -1 : 0;
+}
+std::string fetch_some(const std::string &url, size_t max, int timeout) {
+    int64_t until = esp_timer_get_time() + timeout * 1000LL;
+    auto late = [&] { return esp_timer_get_time() > until; };
+    Stream s;
+    std::string o;
+    if (!s.open(url, 0, late)) { ESP_LOGW(TAG, "%s: %s", url.substr(0, 60).c_str(), s.err.c_str()); return o; }
+    std::vector<char> b(4096);
+    while (o.size() < max && !late()) {
+        int n = s.read(b.data(), b.size());
+        if (n == Stream::WAIT) continue;
+        if (n <= 0) break;
+        o.append(b.data(), n);
+    }
+    return o;
 }
 }

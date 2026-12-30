@@ -25,6 +25,8 @@ public:
 
         bool near = med_ < limit && med_ < bg_ - GAP;
         if (near) {
+            if (t - near_ > 3) since_ = t;                    // перерва понад 3 с: відлік спочатку
+            near_ = t;
             seen_ = t;
             if (!present_) { present_ = true; away_ = t - left_; return Event::Arrived; }
         } else if (present_ && t - seen_ > hold_s) {
@@ -33,8 +35,9 @@ public:
         }
         return Event::None;
     }
-    void keep(float t) { seen_ = std::max(seen_, t); anchor_t_ = t; }       // вимірювання на паузі: стан не змінюємо
+    void keep(float t) { seen_ = std::max(seen_, t); anchor_t_ = t; if (near_ > 0 && t - near_ <= 3) near_ = t; }       // вимірювання на паузі: стан не змінюємо
     void reset(float t) { *this = PresenceLogic(); left_ = t; }
+    float steady(float t) const { return near_ > 0 && t - near_ <= 3 ? t - since_ : 0; }   // кіт пробігає, людина лишається
     bool present() const { return present_; }
     float cm() const { return med_; }
     float away() const { return away_; }                      // скільки секунд нікого не було перед останньою появою
@@ -42,6 +45,6 @@ public:
 private:
     float h_[5] = {FAR, FAR, FAR, FAR, FAR};
     unsigned n_ = 0;
-    float med_ = FAR, anchor_ = FAR, anchor_t_ = 0, bg_ = FAR, bg_seen_ = 0, seen_ = 0, left_ = 0, away_ = 0;
+    float med_ = FAR, anchor_ = FAR, anchor_t_ = 0, bg_ = FAR, bg_seen_ = 0, seen_ = 0, left_ = 0, away_ = 0, near_ = -10, since_ = 0;
     bool present_ = false;
 };

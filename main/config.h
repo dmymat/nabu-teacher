@@ -9,9 +9,12 @@ std::string str(const char *key);
 int num(const char *key);
 std::vector<std::string> list(const char *key);     // рядок через кому або з нових рядків
 bool is_secret(const std::string &key);
-cJSON *public_json();                          // для вебсторінки: замість секретів true/false
-bool update(const cJSON *patch);               // лише відомі ключі; порожній секрет = не міняти, "-" = стерти
+bool is_user(const std::string &key);           // можна міняти без пароля адміністратора
+cJSON *public_json(bool admin = true);         // для вебсторінки: замість секретів true/false
+bool update(const cJSON *patch, bool admin = true);   // лише відомі ключі; порожній секрет = не міняти, "-" = стерти
 void set(const char *key, const std::string &v);
+void tweak(const char *key, const std::string &v);     // діє одразу, а у flash потрапить із flush(): запис посеред розмови рве звук
+void flush();
 }
 bool file_write(const char *path, const std::string &data);   // атомарно: через .tmp
 std::string file_read(const char *path);

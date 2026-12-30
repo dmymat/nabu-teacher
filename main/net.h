@@ -22,4 +22,20 @@ struct Resp {
 // cancel повертає true -> запит кидаємо (користувач перебив)
 Resp http(const char *method, const std::string &url, const Headers &h, const std::string &body,
           int timeout_ms = 30000, const std::function<bool()> &cancel = nullptr, size_t max = 4 << 20);
+
+// Довгий файл шматками: сам проходить переадресації, може почати з середини
+class Stream {
+public:
+    static const int WAIT = -2;
+    ~Stream() { close(); }
+    bool open(std::string url, int64_t from, const std::function<bool()> &cancel);
+    int read(char *d, int n);   // >0 байти, 0 кінець, -1 обрив, WAIT даних ще немає
+    void close();
+    int64_t start = 0, total = -1;      // з якого байта насправді почали; скільки буде до кінця
+    std::string err;
+private:
+    void *cl = nullptr;
+    int64_t got = 0;
+};
+std::string fetch_some(const std::string &url, size_t max, int timeout_ms);      // лише початок відповіді
 }

@@ -1,4 +1,6 @@
 #include "text.h"
+#include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -263,3 +265,184 @@ std::vector<int16_t> resample(const int16_t *in, size_t n, int from, int to) {
 }
 
 bool hour_in(int h, int from, int to) { return from == to || (from < to ? h >= from && h < to : h >= from || h < to); }
+
+std::vector<std::string> speech_chunks(const std::string &s) {
+    std::vector<std::string> o;
+    for (auto &x : split_sentences(s)) {
+        if (o.size() >= 2 && o.back().size() + x.size() < 900) o.back() += " " + x;
+        else if (o.size() == 1 && o[0].size() < 60) o[0] += " " + x;      // «Так!» саме по собі не варте запиту
+        else o.push_back(x);
+    }
+    return o;
+}
+
+// Вихід k лежить у точці 1.5k входу: дві фази фільтра (ціла й половинна), зріз 7,2 кГц
+void Down24to16::push(const int16_t *in, size_t n, std::vector<int16_t> &out) {
+    static float c[2][32];
+    static bool ready;
+    if (!ready) {
+        for (int f = 0; f < 2; f++) {
+            float sum = 0;
+            for (int i = 0; i < 32; i++) {
+                float x = i - 15.5f + (f ? -0.25f : 0.25f), w = 0.5f + 0.5f * cosf((float)M_PI * x / 16.5f), a = 2 * (float)M_PI * 0.3f * x;
+                sum += c[f][i] = w * (fabsf(a) < 1e-4f ? 1 : sinf(a) / a);
+            }
+            for (auto &v : c[f]) v /= sum;
+        }
+        ready = true;
+    }
+    for (size_t i = 0; i < n; i++) {
+        h_[p_++ & 31] = in[i];
+        // з кожних трьох вхідних відліків виходять два: після першого (фаза 0) і після другого (фаза 1)
+        if (phase_ < 2) {
+            float s = 0;
+            for (int k = 0; k < 32; k++) s += c[phase_][k] * h_[(p_ + k) & 31];
+            out.push_back((int16_t)std::clamp(lrintf(s), -32768L, 32767L));
+        }
+        phase_ = (phase_ + 1) % 3;
+    }
+}
+
+// ------------------------------------------------------------------ слова й основи
+static uint32_t next_cp(const std::string &s, size_t &i) {
+    uint8_t c = s[i++];
+    if (c < 0x80) return c;
+    int n = c >= 0xF0 ? 3 : c >= 0xE0 ? 2 : 1;
+    uint32_t v = c & (0x3F >> n);
+    while (n-- && i < s.size()) v = v << 6 | (s[i++] & 0x3F);
+    return v;
+}
+static size_t letters(const std::string &w) { size_t n = 0; for (uint8_t c : w) n += (c & 0xC0) != 0x80; return n; }
+std::vector<std::string> words_of(const std::string &s0) {
+    std::string s = lower_uk(s0), cur;
+    std::vector<std::string> o;
+    for (size_t i = 0; i < s.size();) {
+        size_t b = i;
+        uint32_t c = next_cp(s, i);
+        if (c == '\'' || c == 0x2BC || c == 0x2019 || c == 0x301) continue;      // апострофи й наголос
+        if ((c < 0x80 && isalnum((int)c)) || (c >= 0xC0 && c < 0x250) || (c >= 0x400 && c < 0x530)) cur.append(s, b, i - b);
+        else if (!cur.empty()) { o.push_back(cur); cur.clear(); }
+    }
+    if (!cur.empty()) o.push_back(cur);
+    return o;
+}
+std::string stem_uk(const std::string &w) {
+    size_t n = letters(w), keep = n;
+    static const std::string V = "аеиіоуєїюяйь";
+    if (n == 4 && V.find(w.substr(w.size() - 2)) != std::string::npos) keep = 3;
+    else if (n > 4) keep = std::max<size_t>(4, n / 2 + 1);
+    size_t i = 0;
+    while (keep-- && i < w.size()) next_cp(w, i);
+    return w.substr(0, i);
+}
+static std::vector<std::string> weighty(const std::string &s) {
+    static const char *SKIP[] = {"про", "для", "моя", "мій", "моє", "мою", "мої", "його", "що", "щось", "як", "це", "цю", "цей", "ця", "все", "усе", "при", "над", "під",
+                                 "той", "тема", "тему", "теми", "людина", "людини", "людину", "мене", "мені", "тебе", "дуже", "коли", "або", "але", "був", "була", "було", "вона", "він", "вони"};
+    std::vector<std::string> o;
+    for (auto &w : words_of(s)) {
+        if (letters(w) < 3 || std::find_if(std::begin(SKIP), std::end(SKIP), [&](auto x) { return w == x; }) != std::end(SKIP)) continue;
+        o.push_back(stem_uk(w));
+    }
+    return o;
+}
+static bool has_stem(const std::vector<std::string> &words, const std::string &st) {
+    return std::any_of(words.begin(), words.end(), [&](auto &w) { return w.rfind(st, 0) == 0; });
+}
+bool mentions(const std::string &text, const std::string &phrase) {
+    auto want = weighty(phrase);
+    if (want.empty()) return false;
+    auto have = words_of(text);
+    return std::all_of(want.begin(), want.end(), [&](auto &w) { return has_stem(have, w); });
+}
+bool similar(const std::string &a, const std::string &b) {
+    auto x = weighty(a), y = weighty(b);
+    if (x.empty() || y.empty()) return lower_uk(trim(a)) == lower_uk(trim(b));
+    auto wa = words_of(a), wb = words_of(b);
+    size_t p = std::count_if(x.begin(), x.end(), [&](auto &w) { return has_stem(wb, w); }), q = std::count_if(y.begin(), y.end(), [&](auto &w) { return has_stem(wa, w); });
+    return p * 4 >= x.size() * 3 && q * 4 >= y.size() * 3;
+}
+bool is_rude(const std::string &s) {
+    static const char *PRE[] = {"хуй", "хуя", "хує", "хуї", "хую", "хуи", "хуе", "наху", "поху", "охує", "охуе", "пизд", "пізд", "єба", "еба", "їба", "йоб", "ёб", "заєб", "заеб", "виєб", "доєб",
+                                "бляд", "блят", "мудак", "мудил", "залуп", "гандон", "підор", "пидор", "підар", "пидар"};
+    static const char *ALL[] = {"бля", "сука", "суки", "суку"};
+    for (auto &w : words_of(s)) {
+        for (auto p : PRE) if (w.rfind(p, 0) == 0) return true;
+        for (auto p : ALL) if (w == p) return true;
+    }
+    return false;
+}
+int volume_step(int v, const std::string &how) {                    // однакові на слух кроки: множимо, а не додаємо
+    float k = how == "louder" ? 1.35f : how == "much_louder" ? 1.9f : how == "quieter" ? 1 / 1.35f : how == "much_quieter" ? 1 / 1.9f : 1;
+    int n = (int)(v * k + .5f);
+    if (k > 1) n = std::max(n, v + 4); else if (k < 1) n = std::min(n, v - 4);
+    return std::min(100, std::max(5, n));
+}
+std::vector<std::string> wiki_facts(const std::string &w0) {
+    auto cut = [](std::string s, const char *a, const char *b) {
+        for (size_t i; (i = s.find(a)) != std::string::npos;) { size_t e = s.find(b, i); s.erase(i, e == std::string::npos ? std::string::npos : e - i + strlen(b)); }
+        return s;
+    };
+    std::vector<std::string> o;
+    std::string w = cut(w0, "<!--", "-->") + "\n", line;
+    for (char c : w) {
+        if (c != '\n') { line += c; continue; }
+        std::string s;
+        s.swap(line);
+        if (s.empty() || s[0] != '*' || s.find("[[Файл:") != std::string::npos || s.find("[[File:") != std::string::npos) continue;
+        s = cut(cut(cut(s.substr(1), "<small", "</small>"), "<ref", "</ref>"), "{{", "}}");
+        s = cut(s, "<", ">");
+        for (size_t i; (i = s.find("[[")) != std::string::npos;) {
+            size_t e = s.find("]]", i);
+            if (e == std::string::npos) { s.erase(i, 2); break; }
+            std::string in = s.substr(i + 2, e - i - 2);
+            size_t bar = in.rfind('|');
+            s.replace(i, e - i + 2, bar == std::string::npos ? in : in.substr(bar + 1));
+        }
+        for (size_t i; (i = s.find("''")) != std::string::npos;) { size_t e = i; while (e < s.size() && s[e] == '\'') e++; s.erase(i, e - i); }
+        for (size_t i; (i = s.find("&nbsp;")) != std::string::npos;) s.replace(i, 6, " ");
+        s = trim(s);
+        while (s[0] == '*' || s[0] == ' ') s.erase(0, 1);
+        for (size_t i; (i = s.find("  ")) != std::string::npos;) s.erase(i, 1);
+        if (letters(s) >= 25 && s.size() < 500) o.push_back(s);
+    }
+    return o;
+}
+
+bool is_grim(const std::string &s) {
+    for (auto w : {"війна", "воєнний", "військо", "військовий", "фронт", "ракета", "обстріл", "полонений", "смерть", "помер", "померла", "загибель", "загинути", "загинув", "загинула", "убити", "вбивство",
+                   "хвороба", "рак", "деменція", "терор", "голодомор", "росія", "російський", "суд", "прокурор"}) if (mentions(s, w)) return true;
+    return false;
+}
+static std::string xml_text(std::string s) {
+    for (size_t i; (i = s.find("<![CDATA[")) != std::string::npos;) s.erase(i, 9);
+    for (size_t i; (i = s.find("]]>")) != std::string::npos;) s.erase(i, 3);
+    static const char *E[][2] = {{"&lt;", "<"}, {"&gt;", ">"}, {"&quot;", "\""}, {"&#39;", "'"}, {"&#039;", "'"}, {"&apos;", "'"}, {"&nbsp;", " "}, {"&laquo;", "«"}, {"&raquo;", "»"}, {"&mdash;", "-"}, {"&ndash;", "-"}, {"&amp;", "&"}};
+    for (auto &e : E) for (size_t i = 0; (i = s.find(e[0], i)) != std::string::npos; i += strlen(e[1])) s.replace(i, strlen(e[0]), e[1]);
+    std::string o;
+    bool tag = false;
+    for (char c : s) {
+        if (c == '<') tag = true;
+        else if (c == '>' && tag) { tag = false; c = ' '; }
+        if (tag) continue;
+        if (c == '\n' || c == '\r' || c == '\t') c = ' ';
+        if (c != ' ' || (!o.empty() && o.back() != ' ')) o += c;
+    }
+    return trim(o);
+}
+std::vector<std::pair<std::string, std::string>> rss_items(const std::string &x, size_t max) {
+    std::vector<std::pair<std::string, std::string>> o;
+    for (size_t p = 0; o.size() < max && (p = x.find("<item>", p)) != std::string::npos;) {
+        size_t e = std::min(x.find("</item>", p), x.size());
+        auto get = [&](const char *open, const char *close) -> std::string {
+            size_t a = x.find(open, p);
+            if (a >= e || (a = x.find('>', a)) >= e) return "";
+            size_t b = x.find(close, ++a);
+            return b >= e ? "" : xml_text(x.substr(a, std::min<size_t>(b - a, 3000)));
+        };
+        std::string t = get("<title>", "</title>"), d = get("<media:description", "</media:description>");
+        if (d.empty()) d = get("<description>", "</description>");
+        if (!t.empty()) o.push_back({utf8_cut(t, 300), d.rfind(t, 0) == 0 && d.size() < t.size() + 4 ? "" : utf8_cut(d, 500)});
+        p = e;
+    }
+    return o;
+}

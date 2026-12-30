@@ -14,7 +14,7 @@ static const char *TAG = "presence";
 static gpio_num_t trig, echo;
 static TaskHandle_t th;
 static std::atomic<bool> ok{false}, here{false}, mute{false};
-static std::atomic<int> dist{-1}, arrived{-1};
+static std::atomic<int> dist{-1}, arrived{-1}, steady{0};
 
 static void IRAM_ATTR on_echo(void *) {                           // тривалість імпульсу Echo = час польоту звуку
     static int64_t rise;
@@ -34,7 +34,7 @@ static void task(void *) {
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(180));
         float t = esp_timer_get_time() / 1e6f;
-        if (!cfg::num("presence")) { on = ok = here = false; dist = arrived = -1; continue; }
+        if (!cfg::num("presence")) { on = ok = here = false; steady = 0; dist = arrived = -1; continue; }
         if (!on) { on = true; misses = 0; logic.reset(t); }
         if (mute) { logic.keep(t); continue; }
 
@@ -52,6 +52,7 @@ static void task(void *) {
 
         auto e = logic.step(cm, t, cfg::num("presence_cm"), cfg::num("presence_hold_s"));
         here = logic.present();
+        steady = (int)logic.steady(t);
         dist = logic.cm() < PresenceLogic::FAR ? (int)logic.cm() : -1;
         if (e == PresenceLogic::Event::Arrived) { arrived = (int)logic.away(); ESP_LOGI(TAG, "хтось підійшов, %d см", (int)dist); }
         if (e == PresenceLogic::Event::Left) { arrived = -1; ESP_LOGI(TAG, "нікого немає"); }
@@ -75,6 +76,7 @@ void init() {
 }
 bool working() { return ok; }
 bool present() { return ok && here; }
+int steady_s() { return ok ? (int)steady : 0; }
 int cm() { return dist; }
 bool take_arrival(int &s) { int a = arrived.exchange(-1); if (a < 0) return false; s = a; return true; }
 void quiet(bool on) { mute = on; }

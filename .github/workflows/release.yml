@@ -22,4 +22,5 @@ jobs:
         with:
           files: |
             build/ai_teacher.bin
+            build/ai_teacher.elf
             build/ai_teacher_full.bin

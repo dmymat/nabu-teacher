@@ -1,5 +1,6 @@
 #include "audio.h"
 #include "config.h"
+#include "speaker.h"
 #include "wake.h"
 #include <algorithm>
 #include <atomic>
@@ -18,14 +19,14 @@
 
 static const char *TAG = "audio";
 static const int BLK = 256;                                  // 16 мс
-static const size_t PLAY_BYTES = 30 * 16000 * 2;             // 30 с наперед
+static const size_t PLAY_BYTES = 60 * 16000 * 2;             // 60 с наперед
 static const size_t CAP_MAX = 25 * 16000, PRE = 16000;
 static i2s_chan_handle_t rx, tx;
-static StreamBufferHandle_t ring;
+static StreamBufferHandle_t ring, mic_sb;
 static esp_afe_sr_iface_t *afe;
 static esp_afe_sr_data_t *afe_d;
-static std::atomic<bool> stopped{false}, wake_ev{false}, barge_ev{false}, barge_ok{false}, capturing{false};
-static std::atomic<int64_t> last_sound{0};
+static std::atomic<bool> stopped{false}, wake_ev{false}, barge_ev{false}, barge_ok{false}, barge_voice{true}, capturing{false}, mic_on{false};
+static std::atomic<int64_t> last_sound{0}, last_voice{0};
 static std::atomic<float> lvl_out{0}, lvl_in{0};
 static std::atomic<int> cap_state{0};
 static std::mutex cap_mx;
@@ -36,7 +37,16 @@ static int cap_voiced, cap_silence, cap_skip;
 static std::atomic<int> test_left{0};
 static int16_t *test_mic, *test_ref;
 static int test_len;
+// запис для перевірки динаміка
+static std::atomic<int> rec_left{0};
+static std::atomic<bool> raw_out{false}, soft_on{false};
+static std::atomic<int> tx_late{0};
+static int16_t *rec_buf;
+static int rec_len;
+static bool IRAM_ATTR on_late(i2s_chan_handle_t, i2s_event_data_t *, void *) { tx_late = tx_late + 1; return false; }
 
+static TaskHandle_t io_th;
+static Speaker spk;
 static float rms(const int16_t *p, size_t n) {
     float s = 0;
     for (size_t i = 0; i < n; i++) s += (float)p[i] * p[i];
@@ -64,13 +74,14 @@ static void io_task(void *) {
         if (test_left > 0) {
             for (auto &s : out) s = (int16_t)(esp_random() % 12000) - 6000;
         } else {
-            if (stopped) { while (xStreamBufferReceive(ring, out, sizeof out, 0)) {} }
-            else n = xStreamBufferReceive(ring, out, sizeof out, 0) / 2;
-            memset(out + n, 0, (BLK - n) * 2);
-            float v = cfg::num("volume") / 100.0f;
-            v *= v;                                         // вухо чує логарифмічно
-            for (size_t i = 0; i < n; i++) out[i] = out[i] * v;
-            lvl_out = n ? std::min(1.0f, rms(out, n) / (6000 * v + 1)) : 0;
+            if (stopped) { while (xStreamBufferReceive(ring, out, sizeof out, 0)) {} spk.stop(); }
+            else if (size_t w = spk.want(xStreamBufferBytesAvailable(ring) / 2, BLK)) n = xStreamBufferReceive(ring, out, w * 2, 0) / 2;
+            float v = std::clamp(cfg::num("volume"), 0, 100) / 100.0f * (soft_on ? 0.5f : 1) *
+                      std::clamp(cfg::num("spk_max"), 5, 100) / 100.0f;    // вище цієї межі підсилювач зривається
+            float boost = 1 + 0.75f * std::clamp(cfg::num("loudness"), 0, 4);
+            if (raw_out) memset(out + n, 0, (BLK - n) * 2);
+            else spk.process(out, n, BLK, v, boost, cfg::num("spk_cut_hz"));
+            lvl_out = n ? std::min(1.0f, rms(out, n) / (6000 * v * boost + 1)) : 0;
             if (n) last_sound = esp_timer_get_time();
         }
         size_t w;
@@ -79,6 +90,7 @@ static void io_task(void *) {
         for (int i = 0; i < BLK; i++) {
             int16_t mic = std::clamp<int32_t>((raw[i] >> 16) * gain + ((raw[i] >> 8 & 255) * gain >> 8), -32768, 32767);
             dly[dp] = out[i];
+            if (rec_left > 0) { int k = rec_len - rec_left; rec_buf[k * 2] = raw[i] >> 16; rec_buf[k * 2 + 1] = out[i]; rec_left--; }
             if (test_left > 0) { int k = test_len - test_left; test_mic[k] = mic; test_ref[k] = out[i]; test_left--; }
             feed[fill * 2] = mic;
             feed[fill * 2 + 1] = dly[(dp - delay + DL) % DL];
@@ -110,6 +122,25 @@ static void capture_push(const int16_t *d, int n, bool voiced, int ms) {
     } else if (cap_silence >= cfg::num("silence_ms") || cap_n >= CAP_MAX) cap_state = 2;
 }
 
+static void mic_put(const int16_t *d, size_t n) {
+    if (xStreamBufferSpacesAvailable(mic_sb) >= n * 2) xStreamBufferSend(mic_sb, d, n * 2, 0);
+}
+static void mic_push(const int16_t *d, int n, bool playing, bool barged) {
+    static int16_t tmp[512];
+    if (!mic_on) return;
+    if (barged) {                                               // останні 0,7 с: з них почалася фраза, якою перебили
+        size_t k = std::min<size_t>(pre_n, 11200);
+        for (size_t i = 0; i < k;) {
+            size_t m = std::min<size_t>(512, k - i);
+            for (size_t x = 0; x < m; x++) tmp[x] = pre[(pre_pos + PRE - k + i + x) % PRE];
+            mic_put(tmp, m); i += m;
+        }
+    } else if (playing) {
+        memset(tmp, 0, sizeof tmp);
+        for (int i = 0; i < n; i += 512) mic_put(tmp, std::min(512, n - i));
+    } else mic_put(d, n);
+}
+
 static void detect_task(void *) {
     float floor = 60, echo = 0;
     int barge = 0, play_ms = 0;
@@ -123,6 +154,8 @@ static void detect_task(void *) {
         floor = std::clamp(floor, 15.0f, 1500.0f);
         bool voiced = vad && e > std::max(floor * 2.2f, 70.0f);
         lvl_in = std::min(1.0f, e / 3500);
+        if (voiced && !play) last_voice = esp_timer_get_time();
+        bool barged = false;
 
         if (wake::feed(r->data, n)) {
             ESP_LOGI(TAG, "слово активації");
@@ -139,12 +172,13 @@ static void detect_task(void *) {
             bool loud = vad && e > std::max({echo * k, floor * 3, 150.0f});
             if (!loud) echo += (e - echo) * (e > echo ? 0.1f : 0.01f);
             barge = loud ? barge + ms : std::max(0, barge - ms);
-            if (barge >= 320 && barge_ok && cfg::num("barge_mode") == 2) {
+            if (barge >= 320 && barge_ok && barge_voice && cfg::num("barge_mode") == 2) {
                 ESP_LOGI(TAG, "перебили: %.0f проти ехо %.0f", e, echo);
-                stopped = true; barge_ev = true; barge = 0;
+                stopped = true; barge_ev = true; barge = 0; barged = true;
             }
         }
         capture_push(r->data, n, voiced, ms);
+        mic_push(r->data, n, play, barged);
     }
 }
 
@@ -172,6 +206,9 @@ static bool init_i2s() {
     s.gpio_cfg.mclk = I2S_GPIO_UNUSED; s.gpio_cfg.din = I2S_GPIO_UNUSED;
     s.gpio_cfg.bclk = pin("pin_spk_bclk"); s.gpio_cfg.ws = pin("pin_spk_lrc"); s.gpio_cfg.dout = pin("pin_spk_din");
     if (i2s_channel_init_std_mode(tx, &s) != ESP_OK) return false;
+    i2s_event_callbacks_t cb = {};
+    cb.on_send_q_ovf = on_late;
+    i2s_channel_register_event_callback(tx, &cb, nullptr);
     return i2s_channel_enable(rx) == ESP_OK && i2s_channel_enable(tx) == ESP_OK;
 }
 
@@ -179,7 +216,8 @@ bool init() {
     cap = (int16_t *)heap_caps_malloc(CAP_MAX * 2, MALLOC_CAP_SPIRAM);
     pre = (int16_t *)heap_caps_calloc(PRE, 2, MALLOC_CAP_SPIRAM);
     ring = xStreamBufferCreateWithCaps(PLAY_BYTES, 2, MALLOC_CAP_SPIRAM);
-    if (!cap || !pre || !ring) return false;
+    mic_sb = xStreamBufferCreateWithCaps(8 * 16000 * 2, 2, MALLOC_CAP_SPIRAM);
+    if (!cap || !pre || !ring || !mic_sb) return false;
     if (!init_i2s()) { ESP_LOGE(TAG, "I2S не запустився: перевірте піни"); return false; }
     afe_config_t *a = afe_config_init("MR", nullptr, AFE_TYPE_SR, AFE_MODE_LOW_COST);
     if (!a) return false;
@@ -195,7 +233,7 @@ bool init() {
     if (!afe_d) { ESP_LOGE(TAG, "AFE не запустився"); return false; }
     if (!wake::init()) ESP_LOGE(TAG, "слово активації недоступне, працює кнопка BOOT");
     xTaskCreatePinnedToCore(detect_task, "detect", 8192, nullptr, 10, nullptr, 1);
-    xTaskCreatePinnedToCore(io_task, "audio", 4096, nullptr, 20, nullptr, 1);
+    xTaskCreatePinnedToCore(io_task, "audio", 7168, nullptr, 20, &io_th, 1);
     return true;
 }
 
@@ -238,17 +276,68 @@ void capture_begin(bool preroll) {
     }
     capturing = true;
 }
+bool capturing_now() { return capturing; }
 Cap capture_state() { return (Cap)cap_state.load(); }
 std::vector<int16_t> capture_end() {
     std::lock_guard<std::mutex> l(cap_mx);
     capturing = false;
     return cap_state == 0 ? std::vector<int16_t>() : std::vector<int16_t>(cap, cap + cap_n);
 }
+void mic_stream(bool on) {
+    mic_on = false;
+    vTaskDelay(pdMS_TO_TICKS(40));
+    xStreamBufferReset(mic_sb);
+    last_voice = esp_timer_get_time();
+    mic_on = on;
+}
+bool mic_read(int16_t *d, size_t n) { return xStreamBufferBytesAvailable(mic_sb) >= n * 2 && xStreamBufferReceive(mic_sb, d, n * 2, 0) == n * 2; }
+int since_voice_ms() { return (esp_timer_get_time() - last_voice) / 1000; }
+int buffered_ms() { return xStreamBufferBytesAvailable(ring) / 2 * 1000 / RATE; }
+int stack_left() { return io_th ? uxTaskGetStackHighWaterMark(io_th) : -1; }
+int gaps() { return spk.gaps; }
 bool take_wake() { return wake_ev.exchange(false); }
 bool interrupted() { return barge_ev; }
 void clear_interrupt() { barge_ev = false; }
-void allow_barge(bool on) { barge_ok = on; }
+void allow_barge(bool on, bool voice) { barge_voice = voice; barge_ok = on; }
 
+void soft(bool on) { soft_on = on; }
+std::string sound_test(const std::vector<int16_t> &speech, float top) {
+    std::vector<int16_t> sig;
+    if (top > 0) for (int hz : {500, 300}) for (float lv : {0.5f, 0.6f, 0.7f, 0.8f, 0.9f, 1.0f}) {
+        lv *= top;
+        int n = RATE * 35 / 100;
+        for (int i = 0; i < n; i++) sig.push_back(32000 * lv * std::min({1.0f, i / 160.0f, (n - i) / 160.0f}) * sinf(2 * (float)M_PI * hz * i / RATE));
+        sig.resize(sig.size() + RATE * 15 / 100);
+    }
+    int pk = 1;
+    for (auto x : speech) pk = std::max(pk, abs(x));
+    if (top <= 0) sig = speech;                                  // як у розмові: з поточною гучністю й обробкою
+    else for (float lv : {0.5f, 0.75f, 1.0f}) {
+        lv *= top; for (auto x : speech) sig.push_back(x * (32000 * lv / pk)); sig.resize(sig.size() + RATE / 4); }
+    rec_left = 0;
+    vTaskDelay(pdMS_TO_TICKS(30));
+    heap_caps_free(rec_buf);
+    int len = std::min<int>(sig.size() + RATE / 2, 25 * RATE);
+    rec_buf = (int16_t *)heap_caps_malloc(len * 4, MALLOC_CAP_SPIRAM);
+    if (!rec_buf) return "бракує памʼяті";
+    resume();
+    raw_out = top > 0;
+    rec_len = len;
+    int late = tx_late;
+    rec_left = len;
+    play(sig.data(), sig.size());
+    while (rec_left > 0) vTaskDelay(pdMS_TO_TICKS(50));
+    raw_out = false;
+    return "Звук записано, " + std::to_string(len / RATE) + " с, запізнень виводу: " + std::to_string(tx_late - late);
+}
+std::string recording() {
+    if (!rec_buf || rec_left > 0) return "";
+    uint32_t n = rec_len * 4, r = RATE, br = RATE * 4, f = 16, tot = n + 36;
+    uint16_t h[4] = {1, 2, 4, 16};
+    std::string w = "RIFF" + std::string((char *)&tot, 4) + "WAVEfmt " + std::string((char *)&f, 4) + std::string((char *)h, 4) +
+                    std::string((char *)&r, 4) + std::string((char *)&br, 4) + std::string((char *)(h + 2), 4) + "data" + std::string((char *)&n, 4);
+    return w.append((char *)rec_buf, n);
+}
 std::string self_test() {
     test_len = RATE;
     test_mic = (int16_t *)heap_caps_malloc(test_len * 2, MALLOC_CAP_SPIRAM);

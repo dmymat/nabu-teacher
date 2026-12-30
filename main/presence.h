@@ -4,6 +4,7 @@ namespace presence {
 void init();
 bool working();                 // датчик увімкнено й він відповідає
 bool present();
+int steady_s();                 // скільки секунд хтось поруч без перерви
 int cm();                       // -1 = нічого не видно
 bool take_arrival(int &away_s); // хтось щойно підійшов (скидається читанням)
 void quiet(bool on);            // поки пишемо голос, датчик мовчить, щоб не клацав у мікрофон
