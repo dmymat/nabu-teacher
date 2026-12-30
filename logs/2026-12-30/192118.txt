@@ -1,0 +1,5 @@
+Набу 0.7.2, 2026-12-30 19:21 UTC
+працює 3 хв, вільно 64 КБ (мінімум 7), PSRAM 4752 КБ, Wi-Fi -48 дБм, запинок звуку 0
+
+W (1292) AFE_CONFIG: wakenet model not found. please load wakenet model...
+N (442) app: причина запуску: програма (3)
