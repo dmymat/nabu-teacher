@@ -67,13 +67,11 @@ static void ap_start() {
     esp_wifi_set_mode(WIFI_MODE_APSTA);
     esp_wifi_set_config(WIFI_IF_AP, &c);
     xTaskCreate(dns_task, "dns", 3072, nullptr, 3, nullptr);
-    display::caption("NABU-SETUP 192.168.4.1");
     ESP_LOGW(TAG, "точка доступу Nabu-Setup, пароль nabu12345, http://192.168.4.1");
 }
 static void ap_stop() {
     if (!ap.exchange(false)) return;
     esp_wifi_set_mode(WIFI_MODE_STA);
-    display::caption("");
 }
 
 static void watch_task(void *) {
@@ -81,6 +79,7 @@ static void watch_task(void *) {
     for (;; tick++) {
         vTaskDelay(pdMS_TO_TICKS(1000));
         bool have = !cfg::str("wifi_ssid").empty();
+        display::footer(up ? net::ip() : have && !ap ? "чекаю Wi-Fi..." : "");
         if (up) { if (++ok > 30) ap_stop(); continue; }
         ok = 0;
         if (!have || esp_timer_get_time() - down_since > 60000000) ap_start();

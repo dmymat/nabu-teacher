@@ -122,6 +122,7 @@ void init() {
 void state(FaceState s) { std::lock_guard<std::mutex> l(mx); st = s; face.set_state(s); }
 void mood(const std::string &m) { std::lock_guard<std::mutex> l(mx); face.set_mood(m); }
 void caption(const std::string &c) { std::lock_guard<std::mutex> l(mx); face.set_caption(c); }
+void footer(const std::string &s) { std::lock_guard<std::mutex> l(mx); face.set_footer(s); }
 void power(bool on) { lit = on; }
 bool oled_found() { return dev != nullptr; }
 void frame(uint8_t *o) { std::lock_guard<std::mutex> l(mx); memcpy(o, face.fb, sizeof face.fb); }

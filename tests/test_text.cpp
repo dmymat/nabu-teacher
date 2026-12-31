@@ -165,6 +165,19 @@ int main() {
         for (int i = 0; i < 45; i++) f.render(.04f);
         dump(f, x.name);
     }
+    struct { FaceState s; const char *mood, *name, *foot; float lvl; } N[] = {
+        {FaceState::Idle, "", "ip_idle", "192.168.100.200", 0}, {FaceState::Speak, "", "ip_speak", "192.168.1.27", 1}, {FaceState::Listen, "surprised", "ip_listen", "192.168.1.27", .6f},
+        {FaceState::Idle, "", "seek", "чекаю Wi-Fi...", 0}, {FaceState::Setup, "", "joined", "192.168.1.27", 0}, {FaceState::Update, "", "update", "192.168.1.27", 0}};
+    for (auto &x : N) {
+        Face f; f.set_state(x.s); f.set_mood(x.mood); f.set_level(x.lvl); f.set_footer(x.foot);
+        if (x.s == FaceState::Update) f.set_caption("UPDATE 40%");
+        for (int i = 0; i < 45; i++) {
+            f.render(.04f);
+            if (i > 30 && x.s != FaceState::Setup && x.s != FaceState::Update)         // між обличчям і адресою лишається просвіт
+                for (int k = 0; k < 128; k++) CHECK(!f.px(k, 54) && !f.px(k, 55));
+        }
+        dump(f, x.name);
+    }
     printf(bad ? "%d failed\n" : "all ok\n", bad);
     return bad != 0;
 }

@@ -1,4 +1,5 @@
 #include "face.h"
+#include "font10.h"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -35,7 +36,7 @@ void Face::eye(float cx, float cy, bool left) {
     float w = 26, h = 30;
     if (state_ == FaceState::Listen) { w = 28; h = 34; }
     if (mood_ == "surprised") { w = 28; h = 35; }
-    h *= open_ * (1 - blink_);
+    h *= (1 - 0.13f * lift_) * open_ * (1 - blink_);
     if (state_ == FaceState::Think && !left) h *= 0.72f;
     if (h < 4) { line(cx - w / 2 + 1, cy + 2, cx + w / 2 - 1, cy + 2, 3); return; }
     rrect(cx, cy, w, h, 10);
@@ -67,7 +68,7 @@ void Face::eye(float cx, float cy, bool left) {
 }
 
 void Face::mouth() {
-    float cx = 64 + lx_ * 2, cy = 54;
+    float cx = 64 + lx_ * 2, cy = 54 - 10 * lift_;
     if (state_ == FaceState::Speak) {                               // губи рухаються за гучністю
         float o = 2 + lev_ * 13, w = 24 - lev_ * 7 + 2 * sinf(t_ * 9);
         rrect(cx, cy, w, o + 2, 6);
@@ -109,6 +110,32 @@ void Face::text(int x, int y, const char *s) {
         for (int i = 0; i < 15; i++) if (glyph(*s) >> (14 - i) & 1) set(x + i % 3, y + i / 3);
 }
 
+static size_t chars(const std::string &s) { size_t n = 0; for (char c : s) n += (c & 0xC0) != 0x80; return n; }
+void Face::text10(int x, int y, const std::string &s) {
+    for (size_t i = 0; i < s.size(); x += 6) {
+        uint8_t c = s[i++];
+        uint16_t u = c;
+        if (c >= 0xC0 && i < s.size()) u = (c & 0x1F) << 6 | (s[i++] & 0x3F);   // латиниця й кирилиця: до двох байтів
+        auto *g = std::lower_bound(std::begin(FONT10), std::end(FONT10), u, [](const Glyph10 &a, uint16_t b) { return a.code < b; });
+        if (g == std::end(FONT10) || g->code != u) continue;
+        for (int r = 0; r < 10; r++) for (int k = 0; k < 6; k++) if (g->row[r] >> (7 - k) & 1) set(x + k, y + r);
+    }
+}
+
+// Замість обличчя: як підключити до Wi-Fi, а щойно вдалося, куди заходити далі
+void Face::setup_page() {
+    memset(fb, 0, sizeof fb);
+    auto mid = [&](int y, const std::string &s) { text10(64 - (int)chars(s) * 3, y, s); };
+    if (!footer_.empty()) { mid(6, "Wi-Fi підключено!"); mid(24, "Моя сторінка:"); mid(40, footer_); return; }
+    mid(0, "Немає Wi-Fi");
+    for (int x = 0; x < W; x++) set(x, 10);
+    text10(2, 12, "1. Телефон, Wi-Fi:");
+    text10(20, 22, "Nabu-Setup");
+    text10(2, 32, "2. Пароль: nabu12345");
+    text10(2, 43, "3. У браузері:");
+    text10(20, 53, "192.168.4.1");
+}
+
 void Face::render(float dt) {
     t_ += dt;
     memset(fb, 0, sizeof fb);
@@ -137,15 +164,21 @@ void Face::render(float dt) {
     smile_ = ease(smile_, smile, dt, 8);
     brow_ = ease(brow_, sad ? 1 : strict ? -1 : 0, dt, 8);
 
+    lift_ = ease(lift_, !footer_.empty() && state_ != FaceState::Update, dt, 6);
     float bob = sinf(t_ * (state_ == FaceState::Sleep ? 1.1f : 1.9f)) * 1.2f;   // «дихання»
     if (state_ == FaceState::Speak) bob -= lev_ * 1.5f;
-    float ex = 27, cy = 24 + bob, tilt = state_ == FaceState::Listen ? sinf(t_ * 1.3f) * 1.5f : 0;
+    float ex = 27, cy = 24 - 4 * lift_ + bob, tilt = state_ == FaceState::Listen ? sinf(t_ * 1.3f) * 1.5f : 0;
     eye(64 - ex + lx_ * 3, cy + ly_ * 2 + tilt, true);
     eye(64 + ex + lx_ * 3, cy + ly_ * 2 - tilt, false);
-    if (state_ == FaceState::Setup || state_ == FaceState::Update) {
+    if (state_ == FaceState::Update) {
         for (int y = 50; y < H; y++) for (int x = 0; x < W; x++) set(x, y, false);
     } else mouth();
 
+    if (state_ == FaceState::Setup) { setup_page(); return; }
+    if (!footer_.empty() && state_ != FaceState::Update) {          // повільно зсувається, щоб напис не випалив екран
+        for (int y = 55; y < H; y++) for (int x = 0; x < W; x++) set(x, y, false);
+        text10(64 - (int)chars(footer_) * 3 + (int)lroundf(12 * sinf(t_ / 95)), 55, footer_);
+    }
     if (state_ == FaceState::Sleep) {
         for (int i = 0; i < 2; i++) {
             float p = fmodf(t_ * 0.35f + i * 0.5f, 1);
@@ -157,7 +190,7 @@ void Face::render(float dt) {
         for (int k = 0; k < 2; k++) line(k ? 125 : 1, 32 - h / 2.0f, k ? 125 : 1, 32 + h / 2.0f, 1),
                                     line(k ? 126 : 2, 32 - h / 2.0f, k ? 126 : 2, 32 + h / 2.0f, 1);
     }
-    if (!caption_.empty() && (state_ == FaceState::Setup || state_ == FaceState::Update || state_ == FaceState::Boot)) {
+    if (!caption_.empty() && (state_ == FaceState::Update || state_ == FaceState::Boot)) {
         std::string c = caption_.substr(0, 31);
         for (int y = 57; y < H; y++) for (int x = 0; x < W; x++) set(x, y, false);
         text(64 - (int)c.size() * 2, 58, c.c_str());
